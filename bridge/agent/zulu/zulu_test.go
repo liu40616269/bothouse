@@ -30,6 +30,31 @@ func TestParseZuluStreamLine(t *testing.T) {
 	}
 }
 
+func TestParseZuluStreamLine_LongerCompletedContentDoesNotDuplicateTail(t *testing.T) {
+	var streamed int
+	evts, _, done := parseZuluStreamLine(`{"kind":"delta-batch","cid":"cid-2","chunks":[{"kind":"text-delta","delta":"归档卷在 common.proto:183，确认完就可以改代码。"}]}`, &streamed)
+	if done || len(evts) != 1 {
+		t.Fatalf("unexpected delta parse: evts=%+v done=%v", evts, done)
+	}
+
+	// completed.content expands markdown link paths, making it longer in UTF-8 bytes than streamed.
+	completedContent := "归档卷在 [`common.proto:183`](/home/user/repo/common.proto#L183)，确认完就可以改代码。"
+	evts, _, done = parseZuluStreamLine(`{"kind":"completed","cid":"cid-2","status":"ok","content":"`+completedContent+`"}`, &streamed)
+	if !done || len(evts) != 1 || evts[0].Type != core.EventResult {
+		t.Fatalf("unexpected completed parse: evts=%+v done=%v", evts, done)
+	}
+	if evts[0].StreamedContentBytes != len(completedContent) {
+		t.Fatalf("StreamedContentBytes = %d, want %d (full completed content length to prevent tail slicing)", evts[0].StreamedContentBytes, len(completedContent))
+	}
+
+	// When nothing was streamed, StreamedContentBytes must stay 0 so core delivers completed.content.
+	var zeroStreamed int
+	evts, _, done = parseZuluStreamLine(`{"kind":"completed","cid":"cid-3","status":"ok","content":"fallback only"}`, &zeroStreamed)
+	if !done || len(evts) != 1 || evts[0].StreamedContentBytes != 0 || evts[0].Content != "fallback only" {
+		t.Fatalf("unexpected unstreamed completed parse: evts=%+v done=%v", evts, done)
+	}
+}
+
 func TestBuildSSHExecArgs(t *testing.T) {
 	args := buildSSHExecArgs("dev-linux", []string{"-o", "BatchMode=yes"}, "zulu", []string{"run", "-q", "it's ok"})
 	if len(args) != 5 || args[0] != "-o" || args[2] != "-T" || args[3] != "dev-linux" {

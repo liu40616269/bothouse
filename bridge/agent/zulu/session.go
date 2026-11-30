@@ -396,11 +396,12 @@ func parseZuluStreamLine(line string, streamedBytes *int) ([]core.Event, string,
 			})
 			return out, msg.CID, true
 		}
-		// When zulu streamed multiple TEXT segments across tool rounds, completed.content
-		// may only hold the final segment (shorter than total streamedBytes). Clamp
-		// StreamedContentBytes so core never slices past len(Content).
-		streamedForResult := *streamedBytes
-		if streamedForResult > len(msg.Content) {
+		// Once zulu has streamed text via element-add / delta-batch, completed.content
+		// is a post-processed summary (e.g. expanded markdown file links) whose byte
+		// length can exceed *streamedBytes. Mark all of completed.content as already
+		// streamed so core never slices mid-UTF-8 and appends a duplicate tail.
+		streamedForResult := 0
+		if *streamedBytes > 0 {
 			streamedForResult = len(msg.Content)
 		}
 		out = append(out, core.Event{
