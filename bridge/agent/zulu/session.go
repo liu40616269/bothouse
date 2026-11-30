@@ -214,6 +214,10 @@ func (s *zuluSession) runTurn(prompt, messageID string, images []core.ImageAttac
 	}
 
 	if s.remoteHost != "" {
+		if s.comateAgent {
+			s.runRemoteComateAgent(prompt)
+			return
+		}
 		script := core.BuildRemoteZuluScriptWithEnv(s.cmd, args, s.username, s.extraEnv)
 		err := core.StreamRemoteScript(s.ctx, core.SSHExecConfig{
 			RemoteHost: s.remoteHost,
@@ -222,6 +226,11 @@ func (s *zuluSession) runTurn(prompt, messageID string, images []core.ImageAttac
 		}, script, handleLine)
 		if !completedEmitted {
 			if err != nil {
+				if streamedBytes == 0 && strings.Contains(err.Error(), "exited with status 127") {
+					s.comateAgent = true
+					s.runRemoteComateAgent(prompt)
+					return
+				}
 				s.emitError(fmt.Errorf("zulu remote (%s): %w", s.remoteHost, err))
 				return
 			}

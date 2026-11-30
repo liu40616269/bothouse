@@ -134,6 +134,84 @@ func BuildRemoteZuluScriptWithEnv(cmd string, args []string, explicitUser string
 	return b.String()
 }
 
+// BuildRemoteComateAgentScriptWithEnv builds a POSIX bash script that locates
+// the new iDev `comate-agent-cli.js` (or `comate-agent` binary) on a remote Linux
+// host, exports safe environment variables, ensures the --session parent directory
+// exists, and executes comate-agent with the given arguments.
+func BuildRemoteComateAgentScriptWithEnv(args []string, explicitUser string, extraEnv []string) string {
+	var b strings.Builder
+	b.WriteString("for d in $(ls -td \"$HOME\"/.comate-server/bin/* 2>/dev/null); do if [ -x \"$d/node\" ]; then export PATH=\"$d:$PATH\"; break; fi; done\n")
+	b.WriteString("CA=\"\"\n")
+	b.WriteString("CA_IS_JS=0\n")
+	b.WriteString("if command -v comate-agent >/dev/null 2>&1; then CA=\"$(command -v comate-agent)\"; fi\n")
+	b.WriteString("if [ -z \"$CA\" ]; then for p in $(ls -t \"$HOME\"/.comate-server/bin/*/extensions/baiducomate.comate/dist/agent-daemon/comate-agent/dist/comate-agent-cli.js \"$HOME\"/.comate/extensions/baiducomate.comate/dist/agent-daemon/comate-agent/dist/comate-agent-cli.js 2>/dev/null); do if [ -f \"$p\" ]; then CA=\"$p\"; CA_IS_JS=1; break; fi; done; fi\n")
+	b.WriteString("if [ -z \"$CA\" ]; then echo 'comate-agent not found on remote host' >&2; exit 127; fi\n")
+
+	hasCtxWin := false
+	hasMaxTok := false
+	for _, kv := range extraEnv {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || strings.TrimSpace(k) == "" {
+			continue
+		}
+		if k == "CC_BIN" || k == "CC_DATA_DIR" || strings.HasPrefix(v, "/Users/") {
+			continue
+		}
+		if k == "ONEAPI_CONTEXT_WINDOW" {
+			hasCtxWin = true
+		} else if k == "ONEAPI_MAX_TOKENS" {
+			hasMaxTok = true
+		}
+		b.WriteString("export " + ShellQuote(k+"="+v) + "\n")
+	}
+	if !hasCtxWin {
+		b.WriteString("export ONEAPI_CONTEXT_WINDOW=1000000\n")
+	}
+	if !hasMaxTok {
+		b.WriteString("export ONEAPI_MAX_TOKENS=32000\n")
+	}
+
+	b.WriteString("set --")
+	hasUserFlag := false
+	var sessPathArg string
+	for i, arg := range args {
+		hasUserFlag = hasUserFlag || arg == "--username"
+		if i > 0 && (args[i-1] == "-w" || args[i-1] == "--cwd") {
+			b.WriteString(" " + quoteRemotePath(arg))
+		} else if i > 0 && args[i-1] == "--session" {
+			sessPathArg = arg
+			b.WriteString(" " + quoteRemotePath(arg))
+		} else {
+			b.WriteString(" " + ShellQuote(arg))
+		}
+	}
+	b.WriteByte('\n')
+	if sessPathArg != "" {
+		b.WriteString("mkdir -p \"$(dirname " + quoteRemotePath(sessPathArg) + ")\" 2>/dev/null || true\n")
+	}
+	if !hasUserFlag {
+		if user := strings.TrimSpace(explicitUser); user != "" {
+			b.WriteString("set -- \"$@\" --username " + ShellQuote(user) + "\n")
+		} else {
+			b.WriteString("U=\"$(ls -t \"$HOME/.comate/login-user\" 2>/dev/null | head -n 1)\"\n")
+			b.WriteString("if [ -n \"$U\" ]; then set -- \"$@\" --username \"$U\"; fi\n")
+		}
+	}
+	b.WriteString("if [ \"$CA_IS_JS\" = \"1\" ]; then exec node \"$CA\" \"$@\" </dev/null; else exec \"$CA\" \"$@\" </dev/null; fi\n")
+	return b.String()
+}
+
+// BuildRemoteComateAgentTurnScript is like BuildRemoteComateAgentScriptWithEnv
+// and feeds prompt on stdin (base64-encoded so arbitrary newlines/quotes/lengths
+// pass safely through SSH/relay PTYs without hitting ARG_MAX).
+func BuildRemoteComateAgentTurnScript(args []string, explicitUser string, extraEnv []string, prompt string) string {
+	base := BuildRemoteComateAgentScriptWithEnv(args, explicitUser, extraEnv)
+	const tail = "if [ \"$CA_IS_JS\" = \"1\" ]; then exec node \"$CA\" \"$@\" </dev/null; else exec \"$CA\" \"$@\" </dev/null; fi\n"
+	b64 := base64.StdEncoding.EncodeToString([]byte(prompt))
+	pipeExec := "printf '%s' " + ShellQuote(b64) + " | base64 -d | if [ \"$CA_IS_JS\" = \"1\" ]; then exec node \"$CA\" \"$@\"; else exec \"$CA\" \"$@\"; fi\n"
+	return strings.Replace(base, tail, pipeExec, 1)
+}
+
 // resolveRemoteDucc locates the Comate CLI and falls back to Claude Code when available.
 const resolveRemoteDucc = `D=""
 if command -v ducc >/dev/null 2>&1; then D="$(command -v ducc)"; fi

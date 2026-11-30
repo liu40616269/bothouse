@@ -182,12 +182,27 @@ func FetchZuluModels(ctx context.Context, cmdPath, remoteHost, relayHost string,
 	var out []byte
 	var err error
 	if remoteHost != "" {
-		script := BuildRemoteZuluScript(cmdPath, []string{"list-model"}, username)
-		out, _, err = RunRemoteScript(qctx, SSHExecConfig{
+		sshCfg := SSHExecConfig{
 			RemoteHost: remoteHost,
 			RelayHost:  relayHost,
 			SSHArgs:    sshArgs,
-		}, script)
+		}
+		script := BuildRemoteZuluScript(cmdPath, []string{"list-model"}, username)
+		out, _, err = RunRemoteScript(qctx, sshCfg, script)
+		if err == nil {
+			if models := ParseZuluModelsJSON(out); len(models) > 0 {
+				setCachedModels(cacheKey, models)
+				return models
+			}
+		}
+		caScript := BuildRemoteComateAgentScriptWithEnv([]string{"--list-models", "--mode", "json"}, username, nil)
+		if caOut, _, caErr := RunRemoteScript(qctx, sshCfg, caScript); caErr == nil {
+			if models := ParseComateAgentModelsJSON(caOut); len(models) > 0 {
+				setCachedModels(cacheKey, models)
+				return models
+			}
+		}
+		return nil
 	} else {
 		if cmdPath == "" {
 			cmdPath = "zulu"

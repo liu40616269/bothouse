@@ -60,6 +60,80 @@ func (s *zuluSession) buildComateAgentArgs() []string {
 	return args
 }
 
+func (s *zuluSession) runRemoteComateAgent(prompt string) {
+	args := make([]string, 0, 16)
+	args = append(args, "-p", "--mode", "json", "-w", s.workDir)
+	if s.username != "" {
+		args = append(args, "--username", s.username)
+	}
+	if cid := s.CurrentSessionID(); cid != "" {
+		sessPath := cid
+		if !strings.HasPrefix(sessPath, "/") && !strings.HasPrefix(sessPath, "~/") {
+			sessPath = strings.TrimRight(s.workDir, "/") + "/.comate/bothouse-sessions/" + cid + ".jsonl"
+		}
+		args = append(args, "--session", sessPath)
+	}
+	if m := s.currentModel(); m != "" {
+		args = append(args, "--model", m)
+	}
+	if s.thinking != "" {
+		args = append(args, "--thinking", s.thinking)
+	} else if s.effort != "" {
+		args = append(args, "--thinking", s.effort)
+	}
+	if s.appendPrompt != "" {
+		args = append(args, "--append-system-prompt", s.appendPrompt)
+	}
+	mode := s.currentMode()
+	switch mode {
+	case "plan", "goal", "spec", "ask":
+		args = append(args, "--agent-mode", mode)
+	}
+	if mode == "default" {
+		args = append(args, "--permission-mode", "approval-required")
+	} else {
+		args = append(args, "--permission-mode", "full-access")
+	}
+
+	script := core.BuildRemoteComateAgentTurnScript(args, s.username, s.extraEnv, prompt)
+	var streamedBytes int
+	var completedEmitted bool
+	var lastText strings.Builder
+	var usage comateAgentUsage
+
+	err := core.StreamRemoteScript(s.ctx, core.SSHExecConfig{
+		RemoteHost: s.remoteHost,
+		RelayHost:  s.relayHost,
+		SSHArgs:    s.sshArgs,
+	}, script, func(raw string) {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			return
+		}
+		if s.handleComateAgentLine(line, &streamedBytes, &lastText, &usage) {
+			completedEmitted = true
+		}
+	})
+	if !completedEmitted {
+		if err != nil {
+			s.emitError(fmt.Errorf("comate-agent remote (%s): %w", s.remoteHost, err))
+			return
+		}
+		ev := core.Event{
+			Type:                 core.EventResult,
+			Content:              lastText.String(),
+			StreamedContentBytes: streamedBytes,
+			SessionID:            s.CurrentSessionID(),
+			Done:                 true,
+		}
+		if usage.known {
+			ev.InputTokens = usage.input
+			ev.OutputTokens = usage.output
+		}
+		s.emit(ev)
+	}
+}
+
 func (s *zuluSession) runComateAgentTurn(prompt, messageID string, images []core.ImageAttachment, files []core.FileAttachment) {
 	if len(images) > 0 {
 		s.runComateAgentRPCTurn(prompt, messageID, images, files)
