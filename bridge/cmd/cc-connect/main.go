@@ -1306,6 +1306,9 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 
 	engine, err := core.NewEngineWithOptions(opts)
 	engine.TeamRemote = teamRemote
+	if core.LoadPausedRoles(cfg.DataDir)[proj.Name] {
+		engine.SetPaused(true)
+	}
 	b.engine = engine
 	if err != nil {
 		slog.Error("public progress initialization failed", "error", err)

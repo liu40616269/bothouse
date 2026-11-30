@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"strings"
@@ -392,6 +393,11 @@ func (m *ManagementServer) handleRoleRoutes(w http.ResponseWriter, r *http.Reque
 		}
 
 		e.SetPaused(req.Paused)
+		if e.dataDir != "" {
+			if err := SaveRolePaused(e.dataDir, roleName, req.Paused); err != nil {
+				slog.Warn("roles: failed to persist paused state", "role", roleName, "paused", req.Paused, "error", err)
+			}
+		}
 
 		// Also update heartbeat scheduler if configured
 		if m.heartbeatScheduler != nil {
