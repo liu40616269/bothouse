@@ -166,3 +166,47 @@ func TestZuluWorkModesAutoApprove(t *testing.T) {
 		t.Fatalf("classic zulu plan mode args unexpected: %v", cargs)
 	}
 }
+
+func TestHandleComateAgentThinkingToolInputAndTurnError(t *testing.T) {
+	sess := newZuluSession("node", nil, "/tmp", "", "", nil, "alice", "", "", "Opus 5.5", "yolo", "", "", "", "", "", nil)
+	sess.comateAgent = true
+
+	var streamed int
+	var fullText strings.Builder
+	var usage comateAgentUsage
+
+	lines := []string{
+		`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"先查一下 "}}`,
+		`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"balance 代码"}}`,
+		`{"type":"tool_execution_start","toolName":"Bash","args":{"command":"rg archive_volume master/","description":"Search archive_volume"}}`,
+		`{"type":"turn_end","message":{"stopReason":"error","errorMessage":"upstream ended without end-of-stream frame","usage":{"input":0,"output":0}}}`,
+		`{"type":"agent_end","finalText":""}`,
+	}
+	for _, ln := range lines {
+		sess.handleComateAgentLine(ln, &streamed, &fullText, &usage)
+	}
+
+	var gotThinking, gotToolInput, gotErr string
+	for len(sess.events) > 0 {
+		ev := <-sess.events
+		switch ev.Type {
+		case core.EventThinking:
+			gotThinking = ev.Content
+		case core.EventToolUse:
+			gotToolInput = ev.ToolInput
+		case core.EventError:
+			if ev.Error != nil {
+				gotErr = ev.Error.Error()
+			}
+		}
+	}
+	if gotThinking != "先查一下 balance 代码" {
+		t.Fatalf("gotThinking = %q, want %q", gotThinking, "先查一下 balance 代码")
+	}
+	if !strings.Contains(gotToolInput, "rg archive_volume master/") {
+		t.Fatalf("gotToolInput = %q, want command summary", gotToolInput)
+	}
+	if !strings.Contains(gotErr, "upstream ended without end-of-stream frame") {
+		t.Fatalf("gotErr = %q, want upstream error", gotErr)
+	}
+}

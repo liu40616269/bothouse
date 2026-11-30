@@ -15,11 +15,13 @@ import (
 )
 
 type comateAgentUsage struct {
-	known      bool
-	input      int
-	output     int
-	cacheRead  int
-	cacheWrite int
+	known       bool
+	input       int
+	output      int
+	cacheRead   int
+	cacheWrite  int
+	thinkingBuf strings.Builder
+	lastErr     string
 }
 
 func (s *zuluSession) buildComateAgentArgs() []string {
@@ -222,16 +224,19 @@ func (s *zuluSession) runComateAgentTurn(prompt, messageID string, images []core
 }
 
 type comateAgentLine struct {
-	Type                  string `json:"type"`
-	ID                    string `json:"id"`
-	ToolName              string `json:"toolName"`
-	FinalText             string `json:"finalText"`
+	Type                  string         `json:"type"`
+	ID                    string         `json:"id"`
+	ToolName              string         `json:"toolName"`
+	Args                  map[string]any `json:"args"`
+	FinalText             string         `json:"finalText"`
 	AssistantMessageEvent *struct {
 		Type  string `json:"type"`
 		Delta string `json:"delta"`
 	} `json:"assistantMessageEvent"`
 	Message *struct {
-		Usage *struct {
+		StopReason   string `json:"stopReason"`
+		ErrorMessage string `json:"errorMessage"`
+		Usage        *struct {
 			Input      int `json:"input"`
 			Output     int `json:"output"`
 			CacheRead  int `json:"cacheRead"`
@@ -239,6 +244,91 @@ type comateAgentLine struct {
 		} `json:"usage"`
 	} `json:"message"`
 	Error string `json:"error"`
+}
+
+func (s *zuluSession) flushComateThinking(lastUsage *comateAgentUsage) {
+	if lastUsage == nil || lastUsage.thinkingBuf.Len() == 0 {
+		return
+	}
+	text := strings.TrimSpace(lastUsage.thinkingBuf.String())
+	lastUsage.thinkingBuf.Reset()
+	if text != "" {
+		s.emit(core.Event{
+			Type:    core.EventThinking,
+			Content: text,
+		})
+	}
+}
+
+func summarizeComateToolInput(toolName string, args map[string]any) string {
+	if len(args) == 0 {
+		return ""
+	}
+	str := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := args[k].(string); ok {
+				if t := strings.TrimSpace(v); t != "" {
+					return t
+				}
+			}
+		}
+		return ""
+	}
+	truncate := func(s string, maxRunes int) string {
+		s = strings.Join(strings.Fields(s), " ")
+		r := []rune(s)
+		if len(r) > maxRunes {
+			return string(r[:maxRunes]) + "…"
+		}
+		return s
+	}
+
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "bash", "run_command", "shell":
+		cmd := str("command", "cmd")
+		desc := str("description")
+		if cmd != "" && desc != "" {
+			return truncate(desc+" (`"+cmd+"`)", 160)
+		}
+		if cmd != "" {
+			return truncate("`"+cmd+"`", 160)
+		}
+		return truncate(desc, 160)
+	case "read", "write", "edit", "multiedit", "view_file":
+		p := str("file_path", "path", "filePath", "target_file")
+		if p != "" {
+			return truncate(p, 160)
+		}
+	case "grep", "glob", "search":
+		pat := str("pattern", "query")
+		p := str("path", "dir", "directory")
+		if pat != "" && p != "" {
+			return truncate(pat+" in "+p, 160)
+		}
+		if pat != "" {
+			return truncate(pat, 160)
+		}
+		if p != "" {
+			return truncate(p, 160)
+		}
+	case "webfetch", "websearch":
+		if v := str("url", "query"); v != "" {
+			return truncate(v, 160)
+		}
+	case "task", "agent", "delegate_subagent":
+		if v := str("description", "prompt", "task"); v != "" {
+			return truncate(v, 160)
+		}
+	}
+
+	if v := str("description", "command", "file_path", "path", "pattern", "query", "url"); v != "" {
+		return truncate(v, 160)
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return ""
+	}
+	return truncate(string(raw), 160)
 }
 
 func (s *zuluSession) handleComateAgentLine(line string, streamedBytes *int, fullText *strings.Builder, lastUsage *comateAgentUsage) bool {
@@ -257,33 +347,54 @@ func (s *zuluSession) handleComateAgentLine(line string, streamedBytes *int, ful
 			s.sessionID.Store(ev.ID)
 		}
 	case "message_update":
-		if ev.AssistantMessageEvent != nil && ev.AssistantMessageEvent.Type == "text_delta" && ev.AssistantMessageEvent.Delta != "" {
-			*streamedBytes += len(ev.AssistantMessageEvent.Delta)
-			fullText.WriteString(ev.AssistantMessageEvent.Delta)
-			s.emit(core.Event{
-				Type:    core.EventText,
-				Content: ev.AssistantMessageEvent.Delta,
-			})
+		if ev.AssistantMessageEvent != nil && ev.AssistantMessageEvent.Delta != "" {
+			switch ev.AssistantMessageEvent.Type {
+			case "thinking_delta", "reasoning_delta":
+				if lastUsage != nil {
+					lastUsage.thinkingBuf.WriteString(ev.AssistantMessageEvent.Delta)
+				}
+			case "text_delta":
+				s.flushComateThinking(lastUsage)
+				if lastUsage != nil {
+					lastUsage.lastErr = ""
+				}
+				*streamedBytes += len(ev.AssistantMessageEvent.Delta)
+				fullText.WriteString(ev.AssistantMessageEvent.Delta)
+				s.emit(core.Event{
+					Type:    core.EventText,
+					Content: ev.AssistantMessageEvent.Delta,
+				})
+			}
 		}
 	case "tool_execution_start":
+		s.flushComateThinking(lastUsage)
 		if ev.ToolName != "" {
 			s.emit(core.Event{
-				Type:     core.EventToolUse,
-				ToolName: ev.ToolName,
+				Type:         core.EventToolUse,
+				ToolName:     ev.ToolName,
+				ToolInput:    summarizeComateToolInput(ev.ToolName, ev.Args),
+				ToolInputRaw: ev.Args,
 			})
 		}
 	case "turn_end":
-		if ev.Message != nil && ev.Message.Usage != nil {
-			u := ev.Message.Usage
-			*lastUsage = comateAgentUsage{
-				known:      true,
-				input:      u.Input,
-				output:     u.Output,
-				cacheRead:  u.CacheRead,
-				cacheWrite: u.CacheWrite,
+		s.flushComateThinking(lastUsage)
+		if ev.Message != nil && lastUsage != nil {
+			if ev.Message.Usage != nil {
+				u := ev.Message.Usage
+				lastUsage.known = true
+				lastUsage.input = u.Input
+				lastUsage.output = u.Output
+				lastUsage.cacheRead = u.CacheRead
+				lastUsage.cacheWrite = u.CacheWrite
+			}
+			if ev.Message.StopReason == "error" && strings.TrimSpace(ev.Message.ErrorMessage) != "" {
+				lastUsage.lastErr = strings.TrimSpace(ev.Message.ErrorMessage)
+			} else if ev.Message.StopReason != "" && ev.Message.StopReason != "error" {
+				lastUsage.lastErr = ""
 			}
 		}
 	case "agent_end":
+		s.flushComateThinking(lastUsage)
 		if ev.Error != "" {
 			s.emitError(fmt.Errorf("comate-agent: %s", ev.Error))
 			return true
@@ -291,6 +402,10 @@ func (s *zuluSession) handleComateAgentLine(line string, streamedBytes *int, ful
 		content := fullText.String()
 		if content == "" && ev.FinalText != "" {
 			content = ev.FinalText
+		}
+		if strings.TrimSpace(content) == "" && lastUsage != nil && lastUsage.lastErr != "" {
+			s.emitError(fmt.Errorf("comate-agent: %s", lastUsage.lastErr))
+			return true
 		}
 		if *streamedBytes > len(content) {
 			*streamedBytes = len(content)
