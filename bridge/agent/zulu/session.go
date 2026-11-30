@@ -42,6 +42,13 @@ type zuluSession struct {
 	cancel    context.CancelFunc
 	sendWg    sync.WaitGroup
 	alive     atomic.Bool
+
+	subTaskMu     sync.Mutex
+	subTaskGen    uint64
+	subTasks      []core.SubTask
+	prevSubTasks  []core.SubTask
+	subTaskCh     chan struct{}
+	subTaskClosed bool
 }
 
 func newZuluSession(
@@ -72,6 +79,7 @@ func newZuluSession(
 		extraEnv:     extraEnv,
 		attachDir:    attachDirForWorkDir(workDir),
 		events:       make(chan core.Event, 64),
+		subTaskCh:    make(chan struct{}, 1),
 		ctx:          ctx,
 		cancel:       cancel,
 	}
@@ -486,6 +494,7 @@ func (s *zuluSession) Close() error {
 	if s.alive.CompareAndSwap(true, false) {
 		s.cancel()
 		s.sendWg.Wait()
+		s.closeSubTasks()
 		close(s.events)
 	}
 	return nil

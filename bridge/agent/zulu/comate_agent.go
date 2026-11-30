@@ -224,11 +224,14 @@ func (s *zuluSession) runComateAgentTurn(prompt, messageID string, images []core
 }
 
 type comateAgentLine struct {
-	Type                  string         `json:"type"`
-	ID                    string         `json:"id"`
-	ToolName              string         `json:"toolName"`
-	Args                  map[string]any `json:"args"`
-	FinalText             string         `json:"finalText"`
+	Type                  string          `json:"type"`
+	ID                    string          `json:"id"`
+	ToolCallID            string          `json:"toolCallId"`
+	ToolName              string          `json:"toolName"`
+	Args                  map[string]any  `json:"args"`
+	Result                json.RawMessage `json:"result"`
+	IsError               bool            `json:"isError"`
+	FinalText             string          `json:"finalText"`
 	AssistantMessageEvent *struct {
 		Type  string `json:"type"`
 		Delta string `json:"delta"`
@@ -369,12 +372,19 @@ func (s *zuluSession) handleComateAgentLine(line string, streamedBytes *int, ful
 	case "tool_execution_start":
 		s.flushComateThinking(lastUsage)
 		if ev.ToolName != "" {
+			if isSubAgentTool(ev.ToolName) {
+				s.startSubTask(ev.ToolCallID, ev.ToolName, ev.Args)
+			}
 			s.emit(core.Event{
 				Type:         core.EventToolUse,
 				ToolName:     ev.ToolName,
 				ToolInput:    summarizeComateToolInput(ev.ToolName, ev.Args),
 				ToolInputRaw: ev.Args,
 			})
+		}
+	case "tool_execution_end":
+		if ev.ToolName != "" && isSubAgentTool(ev.ToolName) {
+			s.finishSubTask(ev.ToolCallID, ev.IsError, extractComateToolResultSummary(ev.Result))
 		}
 	case "turn_end":
 		s.flushComateThinking(lastUsage)
@@ -395,6 +405,7 @@ func (s *zuluSession) handleComateAgentLine(line string, streamedBytes *int, ful
 		}
 	case "agent_end":
 		s.flushComateThinking(lastUsage)
+		s.finishAllRunningSubTasks(core.SubTaskCompleted)
 		if ev.Error != "" {
 			s.emitError(fmt.Errorf("comate-agent: %s", ev.Error))
 			return true
