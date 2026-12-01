@@ -41,3 +41,34 @@ func TestResolveComateAgentModelLimits(t *testing.T) {
 		t.Fatalf("expected fallback 372000/32000, got %v %d/%d", inCat, cw, mt)
 	}
 }
+
+func TestMergeModelOptionsWithOneAPI(t *testing.T) {
+	catalog := []ModelOption{
+		{Name: "Opus 5.5", Desc: "Claude Opus 5.5"},
+		{Name: "gpt-6.1-sol"},
+	}
+	live := ParseOpenAIModelsJSON([]byte(`{
+		"data": [
+			{"id": "opus 5.5"},
+			{"id": "gpt-6.2-sol"},
+			{"id": "gpt-6.2-astra"}
+		]
+	}`))
+	merged := MergeModelOptions(catalog, live)
+	if len(merged) != 4 {
+		t.Fatalf("expected 4 merged models, got %d: %#v", len(merged), merged)
+	}
+	found := map[string]string{}
+	for _, m := range merged {
+		found[m.Name] = m.Desc
+	}
+	if _, ok := found["gpt-6.2-astra"]; !ok {
+		t.Fatalf("missing gpt-6.2-astra in merged list: %#v", merged)
+	}
+	if _, ok := found["gpt-6.2-sol"]; !ok {
+		t.Fatalf("missing gpt-6.2-sol in merged list: %#v", merged)
+	}
+	if found["Opus 5.5"] != "Claude Opus 5.5" {
+		t.Fatalf("expected catalog desc preserved for Opus 5.5, got %q", found["Opus 5.5"])
+	}
+}

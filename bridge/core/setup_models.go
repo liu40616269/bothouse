@@ -198,9 +198,14 @@ func FetchZuluModels(ctx context.Context, cmdPath, remoteHost, relayHost string,
 		caScript := BuildRemoteComateAgentScriptWithEnv([]string{"--list-models", "--mode", "json"}, username, nil)
 		if caOut, _, caErr := RunRemoteScript(qctx, sshCfg, caScript); caErr == nil {
 			if models := ParseComateAgentModelsJSON(caOut); len(models) > 0 {
+				models = MergeModelOptions(models, FetchComateOneAPIModels(qctx, username))
 				setCachedModels(cacheKey, models)
 				return models
 			}
+		}
+		if live := FetchComateOneAPIModels(qctx, username); len(live) > 0 {
+			setCachedModels(cacheKey, live)
+			return live
 		}
 		return nil
 	} else {
@@ -231,10 +236,15 @@ func FetchZuluModels(ctx context.Context, cmdPath, remoteHost, relayHost string,
 			caArgs = append(caArgs, "--list-models", "--mode", "json")
 			if caOut, caErr := exec.CommandContext(qctx, execBin, caArgs...).Output(); caErr == nil {
 				if models := ParseComateAgentModelsJSON(caOut); len(models) > 0 {
+					models = MergeModelOptions(models, FetchComateOneAPIModels(qctx, username))
 					setCachedModels(cacheKey, models)
 					return models
 				}
 			}
+		}
+		if live := FetchComateOneAPIModels(qctx, username); len(live) > 0 {
+			setCachedModels(cacheKey, live)
+			return live
 		}
 		return nil
 	}
