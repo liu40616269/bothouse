@@ -14,7 +14,7 @@ resolve_edge（github.com/getzep/graphiti 提交 7e0342a4）的 contradiction �
 
   invalidate.py [--root DIR] [--dry]     对 DIR（默认本 wiki）工作区相对 HEAD 的改动跑一遍；--dry 只打印
 """
-import json, os, re, subprocess, sys, tempfile
+import json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -71,17 +71,75 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["results
                                               "contradicted_facts": {"type": "array", "items": {"type": "integer"}}}}}}}
 
 
+def _find_judge_cli():
+    """优先 codex；本机未装 codex 时自动回退到 ducc / claude（支持 --json-schema）。"""
+    codex = shutil.which("codex")
+    if codex:
+        return "codex", codex
+    for cand in (
+        shutil.which("ducc"),
+        str(Path.home() / ".comate" / "baidu-cc" / "bin" / "ducc"),
+        os.environ.get("CLAUDE_BIN"),
+        shutil.which("claude"),
+    ):
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return "claude", cand
+    raise RuntimeError("未找到可用的判分 CLI（codex / ducc / claude）")
+
+
+def _extract_claude_json(raw):
+    """从 ducc/claude --output-format json --json-schema 输出中提取 JSON 文本供 _json() 解析。"""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    data = None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        for line in reversed(text.splitlines()):
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    data = json.loads(line)
+                    break
+                except json.JSONDecodeError:
+                    continue
+    if not isinstance(data, dict):
+        return text
+    if data.get("is_error"):
+        raise RuntimeError(f"ducc/claude 报错：{str(data.get('result', ''))[-300:]}")
+    for key in ("structured_output", "result"):
+        val = data.get(key)
+        if isinstance(val, dict) and isinstance(val.get("results"), list):
+            return json.dumps(val, ensure_ascii=False)
+        if isinstance(val, str) and val.strip():
+            return val
+    return text
+
+
 def codex_ask(prompt):
-    """独立调用（score_night、命令行）：codex 只读沙箱 + --output-schema，同 score_night.judge。"""
-    with tempfile.NamedTemporaryFile("w", suffix=".json") as sf, tempfile.NamedTemporaryFile("r", suffix=".txt") as out:
-        json.dump(SCHEMA, sf)
-        sf.flush()
-        r = subprocess.run(["codex", "exec", "-m", os.environ.get("WIKI_CODEX_MODEL", "gpt-6-luna"), "-c", "notify=[]", "--skip-git-repo-check",
-                            "-s", "read-only", "--output-schema", sf.name, "-o", out.name, "-"],
-                           input=prompt, capture_output=True, text=True)
-        if r.returncode != 0:
-            raise RuntimeError(f"codex 失败：rc={r.returncode} {r.stderr[-400:]}")
-        return Path(out.name).read_text(encoding="utf-8")
+    """独立调用（score_night、命令行）：优先 codex 只读沙箱 + --output-schema，未装 codex 时回退 ducc/claude。"""
+    kind, cli = _find_judge_cli()
+    if kind == "codex":
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as sf, tempfile.NamedTemporaryFile("r", suffix=".txt") as out:
+            json.dump(SCHEMA, sf)
+            sf.flush()
+            r = subprocess.run([cli, "exec", "-m", os.environ.get("WIKI_CODEX_MODEL", "gpt-6-luna"), "-c", "notify=[]", "--skip-git-repo-check",
+                                "-s", "read-only", "--output-schema", sf.name, "-o", out.name, "-"],
+                               input=prompt, capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError(f"codex 失败：rc={r.returncode} {r.stderr[-400:]}")
+            return Path(out.name).read_text(encoding="utf-8")
+
+    cmd = [cli, "-p", "--output-format", "json", "--permission-mode", "bypassPermissions",
+           "--json-schema", json.dumps(SCHEMA, ensure_ascii=False)]
+    model = os.environ.get("WIKI_CLAUDE_MODEL", "")
+    if model:
+        cmd.extend(["--model", model])
+    r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, cwd=tempfile.gettempdir())
+    if r.returncode != 0:
+        raise RuntimeError(f"ducc/claude 失败：rc={r.returncode} {(r.stderr or r.stdout)[-400:]}")
+    return _extract_claude_json(r.stdout)
 
 
 def _json(text):

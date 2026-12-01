@@ -296,16 +296,70 @@ def batches(ts, head):
         yield cur
 
 
+def _find_judge_cli():
+    """优先 codex；本机未装 codex 时自动回退到 ducc / claude。"""
+    codex = shutil.which("codex")
+    if codex:
+        return "codex", codex
+    for cand in (
+        shutil.which("ducc"),
+        str(Path.home() / ".comate" / "baidu-cc" / "bin" / "ducc"),
+        os.environ.get("CLAUDE_BIN"),
+        shutil.which("claude"),
+    ):
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return "claude", cand
+    return None, None
+
+
+def _extract_claude_text(raw):
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    data = None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        for line in reversed(text.splitlines()):
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    data = json.loads(line)
+                    break
+                except json.JSONDecodeError:
+                    continue
+    if not isinstance(data, dict):
+        return text
+    if data.get("is_error"):
+        raise RuntimeError(f"ducc/claude 报错：{str(data.get('result', ''))[-300:]}")
+    res = data.get("result")
+    if isinstance(res, str) and res.strip():
+        return res
+    if isinstance(res, (list, dict)):
+        return json.dumps(res, ensure_ascii=False)
+    return text
+
+
 def judge(batch, head):
     prompt = head + "\n\n".join(render(n, t) for n, t in enumerate(batch))
-    with tempfile.NamedTemporaryFile("r", suffix=".txt") as out:
-        r = subprocess.run(["codex", "exec", *(["-m", MODEL] if MODEL else []), "-c", "notify=[]", "--skip-git-repo-check", "-s", "read-only",
-                            "-o", out.name, "-"], input=prompt, capture_output=True, text=True,
-                           cwd=tempfile.gettempdir())
-        text = Path(out.name).read_text(encoding="utf-8") if r.returncode == 0 else ""
+    kind, cli = _find_judge_cli()
+    if not cli:
+        raise RuntimeError("未找到可用的反思 CLI（codex / ducc / claude）")
+    if kind == "codex":
+        with tempfile.NamedTemporaryFile("r", suffix=".txt") as out:
+            r = subprocess.run([cli, "exec", *(["-m", MODEL] if MODEL else []), "-c", "notify=[]", "--skip-git-repo-check", "-s", "read-only",
+                                "-o", out.name, "-"], input=prompt, capture_output=True, text=True,
+                               cwd=tempfile.gettempdir())
+            text = Path(out.name).read_text(encoding="utf-8") if r.returncode == 0 else ""
+    else:
+        cmd = [cli, "-p", "--output-format", "json", "--permission-mode", "bypassPermissions"]
+        if MODEL:
+            cmd.extend(["--model", MODEL])
+        r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, cwd=tempfile.gettempdir())
+        text = _extract_claude_text(r.stdout) if r.returncode == 0 else ""
     m = re.search(r"\[.*\]", text, re.S)
     if not m:
-        raise RuntimeError(f"模型没给出 JSON：rc={r.returncode} {r.stderr[-400:]}")
+        raise RuntimeError(f"模型没给出 JSON：rc={r.returncode} {(r.stderr or r.stdout)[-400:]}")
     return json.loads(m.group(0)), len(prompt)
 
 
@@ -341,8 +395,8 @@ def apply(t, v, dry, fill, wss):
 
 def main(argv):
     dry = "--dry" in argv
-    if not shutil.which("codex"):
-        return 0  # 没装 Codex CLI：判不了，静默跳过，不每分钟报错（#1317 审）
+    if not _find_judge_cli()[1]:
+        return 0  # 没装 codex / ducc / claude：判不了，静默跳过，不每分钟报错（#1317 审）
     from filelock import lock
     with open(LOCK, "w") as lk:
         try:

@@ -51,11 +51,15 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["groups"
 
 
 def codex_ask(prompt):
-    """同 invalidate.codex_ask，换成本脚本的 schema。"""
+    """同 invalidate.codex_ask，换成本脚本的 schema；本机未装 codex 时回退到 claude_ask（含 ducc）。"""
+    import shutil
+    cli = shutil.which("codex")
+    if not cli:
+        return claude_ask(prompt)
     with tempfile.NamedTemporaryFile("w", suffix=".json") as sf, tempfile.NamedTemporaryFile("r", suffix=".txt") as out:
         json.dump(SCHEMA, sf)
         sf.flush()
-        r = subprocess.run(["codex", "exec", "-m", os.environ.get("WIKI_CODEX_MODEL", "gpt-6-luna"), "-c", "notify=[]", "--skip-git-repo-check",
+        r = subprocess.run([cli, "exec", "-m", os.environ.get("WIKI_CODEX_MODEL", "gpt-6-luna"), "-c", "notify=[]", "--skip-git-repo-check",
                             "-s", "read-only", "--output-schema", sf.name, "-o", out.name, "-"],
                            input=prompt, capture_output=True, text=True)
         if r.returncode != 0:
