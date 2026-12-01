@@ -159,15 +159,17 @@ func (s *zuluSession) runComateAgentTurn(prompt, messageID string, images []core
 	cmd.Dir = s.workDir
 	cmd.Stdin = strings.NewReader(prompt)
 
-	// Provide default fallback context window / max tokens for newer models not yet
-	// listed in comate-agent's offline catalog.
+	// Only supply fallback context window / max tokens when the model is absent
+	// from comate-agent's own catalog so upstream catalog updates are never masked.
 	extra := append([]string(nil), s.extraEnv...)
-	ctxWin := core.DefaultOneAPIContextWindow(s.currentModel())
-	if !hasEnvKey(extra, "ONEAPI_CONTEXT_WINDOW") {
-		extra = append(extra, fmt.Sprintf("ONEAPI_CONTEXT_WINDOW=%d", ctxWin))
-	}
-	if !hasEnvKey(extra, "ONEAPI_MAX_TOKENS") {
-		extra = append(extra, "ONEAPI_MAX_TOKENS=32000")
+	inCatalog, ctxWin, maxTok := core.ResolveComateAgentModelLimits(s.currentModel(), core.CachedLocalComateAgentCatalog(s.cmd))
+	if !inCatalog {
+		if !hasEnvKey(extra, "ONEAPI_CONTEXT_WINDOW") {
+			extra = append(extra, fmt.Sprintf("ONEAPI_CONTEXT_WINDOW=%d", ctxWin))
+		}
+		if !hasEnvKey(extra, "ONEAPI_MAX_TOKENS") {
+			extra = append(extra, fmt.Sprintf("ONEAPI_MAX_TOKENS=%d", maxTok))
+		}
 	}
 	cmd.Env = core.MergeEnv(cmd.Environ(), extra)
 
@@ -516,12 +518,14 @@ func (s *zuluSession) runComateAgentRPCTurn(prompt, messageID string, images []c
 	cmd.Dir = s.workDir
 
 	extra := append([]string(nil), s.extraEnv...)
-	ctxWin := core.DefaultOneAPIContextWindow(s.currentModel())
-	if !hasEnvKey(extra, "ONEAPI_CONTEXT_WINDOW") {
-		extra = append(extra, fmt.Sprintf("ONEAPI_CONTEXT_WINDOW=%d", ctxWin))
-	}
-	if !hasEnvKey(extra, "ONEAPI_MAX_TOKENS") {
-		extra = append(extra, "ONEAPI_MAX_TOKENS=32000")
+	inCatalog, ctxWin, maxTok := core.ResolveComateAgentModelLimits(s.currentModel(), core.CachedLocalComateAgentCatalog(s.cmd))
+	if !inCatalog {
+		if !hasEnvKey(extra, "ONEAPI_CONTEXT_WINDOW") {
+			extra = append(extra, fmt.Sprintf("ONEAPI_CONTEXT_WINDOW=%d", ctxWin))
+		}
+		if !hasEnvKey(extra, "ONEAPI_MAX_TOKENS") {
+			extra = append(extra, fmt.Sprintf("ONEAPI_MAX_TOKENS=%d", maxTok))
+		}
 	}
 	if !hasEnvKey(extra, "ONEAPI_IMAGE_TOKEN_UPPER_BOUND") {
 		extra = append(extra, "ONEAPI_IMAGE_TOKEN_UPPER_BOUND=4096")
@@ -531,7 +535,7 @@ func (s *zuluSession) runComateAgentRPCTurn(prompt, messageID string, images []c
 			"models": []map[string]any{{
 				"model":         m,
 				"contextWindow": ctxWin,
-				"maxTokens":     32000,
+				"maxTokens":     maxTok,
 				"imageInput":    true,
 			}},
 		}); err == nil {

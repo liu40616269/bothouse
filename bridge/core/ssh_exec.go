@@ -185,11 +185,31 @@ func BuildRemoteComateAgentScriptWithEnv(args []string, explicitUser string, ext
 		}
 		b.WriteString("export " + ShellQuote(k+"="+v) + "\n")
 	}
-	if !hasCtxWin {
-		b.WriteString(fmt.Sprintf("export ONEAPI_CONTEXT_WINDOW=%d\n", DefaultOneAPIContextWindow(modelArg)))
-	}
-	if !hasMaxTok {
-		b.WriteString("export ONEAPI_MAX_TOKENS=32000\n")
+	if !hasCtxWin || !hasMaxTok {
+		// Dynamically inspect the remote comate-agent's own catalog:
+		// - If the requested model is already in its catalog, do NOT export
+		//   ONEAPI_CONTEXT_WINDOW / ONEAPI_MAX_TOKENS so comate-agent always
+		//   picks up upstream catalog upgrades natively.
+		// - If the model is missing from the offline catalog (e.g. a brand-new
+		//   release), inherit the highest same-family limits from the live
+		//   catalog, falling back to DefaultOneAPIContextWindow.
+		fallbackCtx := DefaultOneAPIContextWindow(modelArg)
+		b.WriteString("_bh_model=" + ShellQuote(modelArg) + "\n")
+		b.WriteString("_bh_lim=\"\"\n")
+		b.WriteString("if [ -n \"$_bh_model\" ] && command -v node >/dev/null 2>&1; then\n")
+		b.WriteString("  _bh_lim=\"$( (if [ \"$CA_IS_JS\" = \"1\" ]; then node \"$CA\" --list-models --mode json; else \"$CA\" --list-models --mode json; fi) 2>/dev/null | node -e 'const fs=require(\"fs\"),t=(process.argv[1]||\"\").trim().toLowerCase(),r=fs.readFileSync(0,\"utf8\"),s=r.indexOf(\"{\"),e=r.lastIndexOf(\"}\");if(s<0||e<=s)process.exit(1);const ms=JSON.parse(r.slice(s,e+1)).models||[];if(ms.some(m=>String(m.model||\"\").trim().toLowerCase()===t)){console.log(\"IN_CATALOG\");process.exit(0);}const fam=n=>{n=n.toLowerCase();if(n.includes(\"gpt-\"))return\"gpt\";if(n.includes(\"claude\")||n.includes(\"opus\")||n.includes(\"sonnet\")||n.includes(\"haiku\"))return\"claude\";for(const p of[\"gemini\",\"deepseek\",\"glm\",\"grok\",\"kimi\",\"ernie\"])if(n.includes(p))return p;return\"\";};const tf=fam(t);let cw=0,mt=0;for(const m of ms){if(tf&&fam(String(m.model||\"\"))===tf){if((m.contextWindow||0)>cw)cw=m.contextWindow;if((m.maxTokens||0)>mt)mt=m.maxTokens;}}if(cw>0)console.log(cw+\" \"+(mt>0?mt:32000));' \"$_bh_model\" 2>/dev/null )\"\n")
+		b.WriteString("fi\n")
+		b.WriteString("if [ \"$_bh_lim\" != \"IN_CATALOG\" ]; then\n")
+		b.WriteString("  _bh_cw=\"${_bh_lim%% *}\"; _bh_mt=\"${_bh_lim#* }\"\n")
+		b.WriteString(fmt.Sprintf("  case \"$_bh_cw\" in ''|*[!0-9]*) _bh_cw=%d ;; esac\n", fallbackCtx))
+		b.WriteString("  case \"$_bh_mt\" in ''|*[!0-9]*) _bh_mt=32000 ;; esac\n")
+		if !hasCtxWin {
+			b.WriteString("  export ONEAPI_CONTEXT_WINDOW=\"$_bh_cw\"\n")
+		}
+		if !hasMaxTok {
+			b.WriteString("  export ONEAPI_MAX_TOKENS=\"$_bh_mt\"\n")
+		}
+		b.WriteString("fi\n")
 	}
 
 	b.WriteString("set --")
