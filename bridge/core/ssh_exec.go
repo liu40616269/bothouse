@@ -134,6 +134,19 @@ func BuildRemoteZuluScriptWithEnv(cmd string, args []string, explicitUser string
 	return b.String()
 }
 
+// DefaultOneAPIContextWindow returns a sensible fallback context window for
+// models missing from comate-agent's offline catalog. GPT-5.6 / GPT-6.x models
+// on OneAPI have a 372K window (matching iDev's COMATE_AGENT_MODEL_CAPABILITIES);
+// passing 1M prevents comate-agent from compacting in time and causes upstream
+// 503 rejections on oversized sessions.
+func DefaultOneAPIContextWindow(model string) int {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if strings.HasPrefix(m, "gpt-") {
+		return 372000
+	}
+	return 1000000
+}
+
 // BuildRemoteComateAgentScriptWithEnv builds a POSIX bash script that locates
 // the new iDev `comate-agent-cli.js` (or `comate-agent` binary) on a remote Linux
 // host, exports safe environment variables, ensures the --session parent directory
@@ -146,6 +159,14 @@ func BuildRemoteComateAgentScriptWithEnv(args []string, explicitUser string, ext
 	b.WriteString("if command -v comate-agent >/dev/null 2>&1; then CA=\"$(command -v comate-agent)\"; fi\n")
 	b.WriteString("if [ -z \"$CA\" ]; then for p in $(ls -t \"$HOME\"/.comate-server/bin/*/extensions/baiducomate.comate/dist/agent-daemon/comate-agent/dist/comate-agent-cli.js \"$HOME\"/.comate/extensions/baiducomate.comate/dist/agent-daemon/comate-agent/dist/comate-agent-cli.js 2>/dev/null); do if [ -f \"$p\" ]; then CA=\"$p\"; CA_IS_JS=1; break; fi; done; fi\n")
 	b.WriteString("if [ -z \"$CA\" ]; then echo 'comate-agent not found on remote host' >&2; exit 127; fi\n")
+
+	var modelArg string
+	for i, arg := range args {
+		if i > 0 && args[i-1] == "--model" {
+			modelArg = arg
+			break
+		}
+	}
 
 	hasCtxWin := false
 	hasMaxTok := false
@@ -165,7 +186,7 @@ func BuildRemoteComateAgentScriptWithEnv(args []string, explicitUser string, ext
 		b.WriteString("export " + ShellQuote(k+"="+v) + "\n")
 	}
 	if !hasCtxWin {
-		b.WriteString("export ONEAPI_CONTEXT_WINDOW=1000000\n")
+		b.WriteString(fmt.Sprintf("export ONEAPI_CONTEXT_WINDOW=%d\n", DefaultOneAPIContextWindow(modelArg)))
 	}
 	if !hasMaxTok {
 		b.WriteString("export ONEAPI_MAX_TOKENS=32000\n")

@@ -162,8 +162,9 @@ func (s *zuluSession) runComateAgentTurn(prompt, messageID string, images []core
 	// Provide default fallback context window / max tokens for newer models not yet
 	// listed in comate-agent's offline catalog.
 	extra := append([]string(nil), s.extraEnv...)
+	ctxWin := core.DefaultOneAPIContextWindow(s.currentModel())
 	if !hasEnvKey(extra, "ONEAPI_CONTEXT_WINDOW") {
-		extra = append(extra, "ONEAPI_CONTEXT_WINDOW=1000000")
+		extra = append(extra, fmt.Sprintf("ONEAPI_CONTEXT_WINDOW=%d", ctxWin))
 	}
 	if !hasEnvKey(extra, "ONEAPI_MAX_TOKENS") {
 		extra = append(extra, "ONEAPI_MAX_TOKENS=32000")
@@ -515,8 +516,9 @@ func (s *zuluSession) runComateAgentRPCTurn(prompt, messageID string, images []c
 	cmd.Dir = s.workDir
 
 	extra := append([]string(nil), s.extraEnv...)
+	ctxWin := core.DefaultOneAPIContextWindow(s.currentModel())
 	if !hasEnvKey(extra, "ONEAPI_CONTEXT_WINDOW") {
-		extra = append(extra, "ONEAPI_CONTEXT_WINDOW=1000000")
+		extra = append(extra, fmt.Sprintf("ONEAPI_CONTEXT_WINDOW=%d", ctxWin))
 	}
 	if !hasEnvKey(extra, "ONEAPI_MAX_TOKENS") {
 		extra = append(extra, "ONEAPI_MAX_TOKENS=32000")
@@ -528,7 +530,7 @@ func (s *zuluSession) runComateAgentRPCTurn(prompt, messageID string, images []c
 		if capJSON, err := json.Marshal(map[string]any{
 			"models": []map[string]any{{
 				"model":         m,
-				"contextWindow": 1000000,
+				"contextWindow": ctxWin,
 				"maxTokens":     32000,
 				"imageInput":    true,
 			}},
