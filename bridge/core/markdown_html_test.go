@@ -567,6 +567,30 @@ func TestSplitMessageCodeFenceAware_UnicodeLines(t *testing.T) {
 	}
 }
 
+func TestSplitMessageCodeFenceAware_ClosingFenceAtChunkBoundary(t *testing.T) {
+	// Regression: when a code block's closing ``` falls right at the maxLen
+	// boundary, the splitter must NOT flush + re-open + close an empty code
+	// block ("```\n```") at the start of the next chunk (which Discord parses
+	// as an unclosed code block, inverting all subsequent prose and code).
+	// Length of "```text\n" (8) + 28 chars + "\n```" (4) = 40 == maxLen.
+	text := "```text\n" + strings.Repeat("a", 28) + "\n```\n\nprose after code\n```cpp\nint x = 1;\n```"
+	chunks := SplitMessageCodeFenceAware(text, 40)
+	if len(chunks) < 2 {
+		t.Fatalf("expected at least 2 chunks, got %d: %#v", len(chunks), chunks)
+	}
+	for i, chunk := range chunks {
+		if len([]rune(chunk)) > 40 {
+			t.Errorf("chunk %d exceeds maxLen 40: %d (%q)", i, len([]rune(chunk)), chunk)
+		}
+		if strings.HasPrefix(chunk, "```text\n```") || strings.HasPrefix(chunk, "```\n```") {
+			t.Errorf("chunk %d starts with empty code block: %q", i, chunk)
+		}
+	}
+	if !strings.HasPrefix(strings.TrimSpace(chunks[1]), "prose after code") {
+		t.Errorf("expected chunk 1 to start with prose, got %q", chunks[1])
+	}
+}
+
 func TestMarkdownToSimpleHTML_BoldItalic(t *testing.T) {
 	out := MarkdownToSimpleHTML("this is ***bold italic*** text")
 	if !strings.Contains(out, "<b><i>bold italic</i></b>") {

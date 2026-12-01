@@ -477,6 +477,12 @@ func SplitMessageCodeFenceAware(text string, maxLen int) []string {
 		if len(current) == 0 {
 			return
 		}
+		if openFence != "" && len(current) == 1 && current[0] == openFence {
+			// Never emit a vacuous empty code block ("```lang\n```") when only
+			// the opening fence was buffered before a flush; keep openFence
+			// seeded for the next line instead.
+			return
+		}
 		chunk := strings.Join(current, "\n")
 		if openFence != "" {
 			chunk += closingFence
@@ -492,18 +498,39 @@ func SplitMessageCodeFenceAware(text string, maxLen int) []string {
 
 	for _, line := range lines {
 		lineRunes := []rune(line)
+		trimmed := strings.TrimSpace(line)
+		isClosingFence := openFence != "" && strings.HasPrefix(trimmed, "```")
 		limit := effectiveLimit()
+		if isClosingFence {
+			// The line itself closes the open fence, so we don't need to reserve
+			// an extra synthetic closingFence on top of it. Allowing it to fit
+			// in the current chunk also avoids flushing and emitting a bogus
+			// empty code block ("```\n```") at the start of the next chunk,
+			// which Discord's parser renders as an unclosed code block.
+			limit = maxLen
+		}
 
 		// Fast path: line fits in the current chunk.
-		if currentLen+len(lineRunes)+1 <= limit {
+		// actual_runes after appending = (currentLen - 1) + 1 + len(lineRunes) = currentLen + len(lineRunes)
+		// (when currentLen == 0, actual_runes = len(lineRunes)).
+		if currentLen+len(lineRunes) <= limit {
 			current = append(current, line)
 			currentLen += len(lineRunes) + 1
 		} else {
 			// Line doesn't fit; flush and try again with a fresh chunk.
 			flush()
+			if isClosingFence && len(current) == 1 && current[0] == openFence {
+				// flush() already emitted a synthetic closing fence on the
+				// previous chunk and re-seeded openFence for the next chunk.
+				// Dropping both avoids an empty "```\n```" block at chunk start.
+				current = nil
+				currentLen = 0
+				openFence = ""
+				continue
+			}
 			limit = effectiveLimit()
 
-			if currentLen+len(lineRunes)+1 <= limit {
+			if currentLen+len(lineRunes) <= limit {
 				// Fits after flush.
 				current = append(current, line)
 				currentLen += len(lineRunes) + 1
@@ -539,7 +566,6 @@ func SplitMessageCodeFenceAware(text string, maxLen int) []string {
 		}
 
 		// Track code fence state after processing the line.
-		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "```") {
 			if openFence != "" {
 				openFence = ""
