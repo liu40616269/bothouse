@@ -445,3 +445,28 @@ func TestCompactProgressWriter_CardOnlyAfterFirstEvent(t *testing.T) {
 		t.Fatalf("final edit = %q, want a completed card payload", last)
 	}
 }
+
+// Regression: when a card only has the transient wait line ("在等模型 20 秒")
+// and text arrives before any tool/thinking step, ClearSubAgentWait removes
+// that only line. It must NOT mark the writer failed and freeze subsequent
+// tool/sub-agent updates for the rest of the turn.
+func TestCompactProgressWriter_ClearOnlyWaitLineDoesNotFreezeCard(t *testing.T) {
+	p := &stubCompactProgressPlatform{
+		stubPlatformEngine: stubPlatformEngine{n: "discord"},
+		style:              "card",
+		supportPayload:     true,
+	}
+	w := newCompactProgressWriter(context.Background(), p, "ctx", "zulu", LangChinese, nil)
+	if !w.ShowSubAgentWait("在等模型 20 秒") {
+		t.Fatal("ShowSubAgentWait() = false, want true")
+	}
+	if !w.ClearSubAgentWait() {
+		t.Fatal("ClearSubAgentWait() = false, want true")
+	}
+	if w.failed {
+		t.Fatal("ClearSubAgentWait() marked writer failed on empty wait-only card")
+	}
+	if !w.AppendEvent(ProgressEntryToolUse, "梳理磁带卷均衡改动", "Agent", "🔧 Agent: 梳理磁带卷均衡改动") {
+		t.Fatal("subsequent AppendEvent() = false, card froze after ClearSubAgentWait")
+	}
+}

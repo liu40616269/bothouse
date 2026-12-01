@@ -585,6 +585,13 @@ func (w *compactProgressWriter) ClearSubAgentWait() bool {
 	}
 	if w.waitText != "" {
 		w.removeWaitLine()
+		if len(w.items) == 0 {
+			// Card only had the transient wait line ("在等模型 20 秒") and no real
+			// tool/thinking steps yet. Avoid calling renderCard() on an empty
+			// item list, which would mark w.failed = true and freeze the card
+			// for the entire rest of the turn.
+			return true
+		}
 		if !w.renderCard() {
 			return false
 		}
