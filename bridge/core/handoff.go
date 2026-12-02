@@ -824,7 +824,7 @@ func slimHandoffEntry(text string) string {
 		case isReplyMarkLine(t):
 			backfill = false
 			continue
-		case strings.HasPrefix(t, "[团队模式规矩"), strings.HasPrefix(t, "[工作区规矩"), strings.HasPrefix(t, "[Bridge delegation policy"):
+		case strings.HasPrefix(t, "[团队模式规矩"), strings.HasPrefix(t, "[工作区规矩"), strings.HasPrefix(t, "[远端执行角色规矩"), strings.HasPrefix(t, "[Bridge delegation policy"):
 			inRules = true
 			continue
 		case strings.Contains(t, "（你这个账号，但不是你在会话里写的"),

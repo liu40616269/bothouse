@@ -58,8 +58,22 @@ const workspaceRulesText = `[工作区规矩 — 工作区会话适用]
 - 改代码推自己的分支，底分支和参照实现照交接；超过 2 分钟的命令用 bgrun 起，结束会自动叫醒，起完做不依赖它的部分，只剩等就结束本轮，不 sleep、不轮询。
 - 卡在工具上当场 ` + "`bothouse vent \"<一句话>\"`" + `，不等汇报。`
 
+// remoteTeamRulesText replaces the host-local team-mode rules when a role runs
+// on a remote host via [team_remote]. Host-local bridge CLIs (ws-handoff, board,
+// bothouse, vent, ws-up, ws-forward) and the bridge socket do not exist on the
+// remote machine; instructing remote roles to invoke them causes false blockers.
+const remoteTeamRulesText = `[远端执行角色规矩 — 远端开发机角色适用]
+- 你运行在远端开发机上（与 Bothouse 桥不在同一台机器）：本机没有 ` + "`bothouse`" + `、` + "`ws-handoff`" + `、` + "`board`" + `、` + "`vent`" + `、` + "`ws-up`" + `、` + "`ws-forward`" + ` 等桥侧本地命令，**不要尝试查找或调用它们**，也不要以缺少这些命令为由停手或卡单。
+- 你的核心职责是在当前远端代码仓库直接完成代码阅读、修改、编译、前台运行单测、git 提交/推送与代码审查；工作区调度、任务板维护与本机知识库写入由桥所在机器的主角色负责。
+- 沟通与协作直接在当前频道回复正文，需要叫队友或用户时在回复里写对应的 <@id> 即可。
+- 同一份远端代码库同一时间只允许一名角色修改文件；多角色并行复核时，未获修改授权的一方只做只读核查、不改文件。
+- 被明确点名（@）或收到协同任务（如 [CR自动闭环]）时，直接给出实质结论或执行结果，不要因为队友也在回复就只回 NO_REPLY。`
+
 // rulesForSession follows the channel's identity, independently of the role's team position.
 func (e *Engine) rulesForSession(mode, sessionKey string) string {
+	if e != nil && e.TeamRemote {
+		return remoteTeamRulesText
+	}
 	if e != nil && sessionKey != "" && e.isTeamWorkspaceChat(sessionKey) {
 		return workspaceRulesText
 	}

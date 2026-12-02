@@ -23,7 +23,7 @@ func (e *Engine) withAgentIdentity(prompt string, session *Session) string {
 
 func (e *Engine) withAgentInstructions(prompt, userID string, fromBot bool, session *Session, agent Agent) string {
 	e.checkRulesContext(session, agent)
-	rules := e.contextRules(e.teamLayer().WithRoleDuty(teamModeRulesFor(e.DispatchMode()), ""), session, agent)
+	rules := e.contextRules(e.teamLayer().WithRoleDuty(e.rulesForSession(e.DispatchMode(), ""), ""), session, agent)
 	return e.withStandingBlocks(rules, prompt, userID, fromBot, session, agent)
 }
 
