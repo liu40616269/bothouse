@@ -517,7 +517,10 @@ func compactDiscordProgressText(s string) string {
 	s = strings.ReplaceAll(strings.TrimSpace(s), "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
 	s = strings.ReplaceAll(s, "\n", " ")
-	return strings.Join(strings.Fields(s), " ")
+	s = strings.Join(strings.Fields(s), " ")
+	// Prevent C++/shell logical-OR "||" from being parsed as Discord spoiler
+	// syntax ("||hidden||") inside progress card embed descriptions.
+	return strings.ReplaceAll(s, "||", "|\u200b|")
 }
 
 func trimDiscordRunes(s string, maxRunes int) string {
